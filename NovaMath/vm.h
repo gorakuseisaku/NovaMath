@@ -16,6 +16,7 @@ class VM {
 public:
 	std::vector<double> valueStack;
 	std::vector<double> answers;
+	std::vector<std::string> couts;
 	std::vector<Instr> bin;
 	Program prog;
 	VMCtxPool vmCtxPool;

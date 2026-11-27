@@ -24,6 +24,15 @@ void absFunc(VM& vm, std::vector<double>& args) {
 	double value = std::abs(args[0]);
 	args[0] = value;
 }
+void logFunc(VM& vm, std::vector<double>& args) {
+	double value = std::log(args[0]);
+	RoundDouble(value);
+	args[0] = value;
+}
+void expFunc(VM& vm, std::vector<double>& args) {
+	double value = std::exp(args[0]);
+	args[0] = value;
+}
 void RoundDouble(double& value)
 {
 	if (std::abs(value) < 1e-15) {

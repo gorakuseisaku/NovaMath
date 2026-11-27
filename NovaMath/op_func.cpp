@@ -1,5 +1,6 @@
 #include "op_func.h"
 #include "builtin.h"
+#include "graph_plotter.h"
 void ADDKRFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	ctx.regs[instr.a] = vm.prog.doubleTable[instr.b] + ctx.regs[instr.c];
 	ctx.pc++; 
@@ -182,6 +183,10 @@ void ANSFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	vm.answers.push_back(ctx.regs[instr.a]);
 	ctx.pc++; 
 }
+void COUTFunc(const Instr& instr, VMCtx& ctx, VM& vm) {
+	vm.couts.push_back(vm.prog.stringTable[ctx.regs[instr.a]]);
+	ctx.pc++;
+}
 void CALL_BUILTINFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	int argNum = static_cast<int>(vm.prog.doubleTable[instr.c]);
 	std::vector<double> args(argNum);
@@ -214,4 +219,52 @@ void END_FUNCFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	double ret = ctx.regs[instr.a];
 	ctx.regs[0] = ret;
 	ctx.isFinished = true;
+}
+void DRAWFunc(const Instr& instr, VMCtx& ctx, VM& vm) {
+	// 例: f(x) と df(x) を [-5, 5] の範囲で描画する
+	double xMin = vm.prog.doubleTable[instr.b], xMax = vm.prog.doubleTable[instr.c];
+	int W = (xMax - xMin) + 50;
+	std::vector<double> fVals(W);
+	uint32_t startPos = vm.prog.uint32Table[instr.a];
+	auto ctxIdx = vm.vmCtxPool.Create();
+	VMCtx& newCtx = vm.vmCtxPool.Get(*ctxIdx);
+	double step = (xMax - xMin) / (W - 1);
+	for (int px = 0; px < W; ++px) {
+		double x = xMin + step * px;
+		newCtx.regs[MAX_TEMP_REG_NUM] = x;
+		newCtx.pc = startPos;
+		vm.ExecuteVM(*ctxIdx);
+		fVals[px] = newCtx.regs[0];
+		newCtx.Init();
+	}
+	vm.vmCtxPool.Delete(*ctxIdx);
+	double yMin = 0.0, yMax = 0.0;
+	if (!fVals.empty()) {
+		yMin = fVals[0];
+		yMax = fVals[0];
+
+		// イテレータではなく「値」だけを追うことでSIMD化（ベクトル化）を促す
+		for (double x : fVals) {
+			yMin = std::min(yMin, x);
+			yMax = std::max(yMax, x);
+		}
+	}
+	if (yMax - yMin < 1e-6) {
+		yMin -= 1.0;
+		yMax += 1.0;
+	}
+	double pad = (yMax - yMin) * 0.15;
+	yMin -= pad;
+	yMax += pad;
+	int H = (yMax - yMin) + 50;
+	GraphPlotter plotter(W, H);
+	plotter.drawAxes(xMin, xMax, yMin, yMax);
+	plotter.plotCurve(fVals, yMin, yMax, { 0, 100, 255 });  // f(x)  を青で描画
+	++ctx.pc;
+	const Instr& arg = vm.bin[ctx.pc];
+	plotter.saveSVG(vm.prog.stringTable[arg.a],fVals,xMin,xMax,yMin,yMax,W,H);
+	++ctx.pc;
+}
+void ARGFunc(const Instr& instr, VMCtx& ctx, VM& vm) {
+	++ctx.pc;
 }

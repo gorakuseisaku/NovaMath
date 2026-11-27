@@ -10,6 +10,7 @@ void VM::Init(std::string_view filePath)
 void VM::Run()
 {
 	answers.clear();
+	couts.clear();
 	auto ctxIdx = vmCtxPool.Create();
 	VMCtx& ctx = vmCtxPool.Get(*ctxIdx);
 	const size_t size = bin.size();
@@ -25,6 +26,10 @@ void VM::PrintAnswers()
 	size_t size = answers.size();
 	for (int i = 0; i < size; ++i) {
 		std::printf("ans%i = %.15g\n",i, answers[i]);
+	}
+	size = couts.size();
+	for (int i = 0; i < size; ++i) {
+		std::printf("cout%i << %s\n", i, couts[i]);
 	}
 }
 

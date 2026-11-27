@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <span>
 #include "token.h"
 #include "token_type.h"
 #include "precedense.h"
@@ -8,20 +9,26 @@
 #include "program.h"
 #include "symbol_table.h"
 #include "constance.h"
+#include "rpn_item.h"
 enum class Type : uint8_t {
 	CONST,
 	REG,
+	STRING,
 	NONE
 };
 struct ExprResult {
+	struct StringTag {};
+	static constexpr StringTag strTag{};
 	Type type;
 	union {
 		double value;
 		uint16_t reg;
+		uint16_t strIdx;
 	};
 	ExprResult() : type(Type::NONE),value(0) {}
 	ExprResult(double value) : type(Type::CONST), value(value) {}
 	ExprResult(uint16_t reg) : type(Type::REG), reg(reg) {}
+	ExprResult(StringTag,uint16_t strIdx) : type(Type::STRING), strIdx(strIdx) {}
 };
 class Parser {
 public:
@@ -51,8 +58,10 @@ private:
 	void ParseIfElse();
 	void ParseBlock();
 	void ParseFor();
+	ExprResult NudDiff();
 	uint16_t AddConst(double value);
 	uint16_t Adduint32(uint32_t value);
+	uint16_t AddString(std::string_view str);
 	Token* Expect(TokenType type);
 	ExprResult NudInc();
 	ExprResult NudDec();
@@ -83,11 +92,18 @@ private:
 	ExprResult LedAssign(ExprResult left);
 	Token* Peek(int offset = 1);
 	bool Match(TokenType type);
+	std::vector<RpnItem> TokensToRPN(std::span<Token> exprTokens);
+	std::string RpnToString(const std::vector<RpnItem>& rpn,const Local& local);
+	ExprResult EmitRpnToVm(const std::vector<RpnItem>& rpn);
+	std::vector<RpnItem> DifferentiateBytecode(
+		const std::vector<RpnItem>& fCode,
+		uint16_t targetVarSlot);
 	Locals& CurrentLocals() {
 		return localsStack.back();
 	}
 	Program& prog;
 	std::vector<Locals> localsStack;
+	std::unordered_map<std::string_view, std::span<Token>> functions;
 	Functions funcTable;
 	RegisterAllocater regAlloc;
 	Constance constance;

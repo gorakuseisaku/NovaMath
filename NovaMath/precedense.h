@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-enum class Precedense {
+enum class Precedense : int {
 	PREC_NONE = 0,
 	PREC_ASSIGN,
 	PREC_EQUALITY,
@@ -10,3 +10,6 @@ enum class Precedense {
 	PREC_UNARY,
 	PREC_CALL
 };
+inline constexpr int operator+(Precedense prec) {
+	return static_cast<int>(prec);
+}

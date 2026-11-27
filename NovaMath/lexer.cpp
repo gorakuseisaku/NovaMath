@@ -5,16 +5,21 @@
 std::unordered_map<std::string, TokenType, StringViewHash, std::equal_to<void>> Lexer::KEYWORDS = {
 	{"@debug",TokenType::DEBUG},
 	{"@ans",TokenType::ANS},
+	{"@cout",TokenType::COUT},
+	{"@draw",TokenType::DRAW},
 	{"if",TokenType::IF},
 	{"else",TokenType::ELSE},
-	{"for",TokenType::FOR}
+	{"for",TokenType::FOR},
+	{"diff",TokenType::DIFF}
 };
 void Lexer::Tokenize()
 {
+	tokens.reserve(length / 2);
 	if (code.empty()) Error("The file is empty!");
 	tokens.clear();
 	while (currentChar != '\0') {
 		Skip();
+		if (currentChar == '\0') break;
 		if (pos + 1 < code.length()) {
 			std::string_view op2 = code.substr(pos, 2);
 			if (op2 == "++") {
@@ -63,7 +68,7 @@ void Lexer::Tokenize()
 				continue;
 			}
 			if (op2 == "!=") {
-				tokens.push_back(Token(TokenType::NE, "^", line));
+				tokens.push_back(Token(TokenType::NE, "!=", line));
 				Advance(); Advance();
 				continue;
 			}
