@@ -4,6 +4,7 @@
 #include <iostream>
 #include <iomanip>
 #include <sstream>
+#include <cmath>
 Parser::ParseRule Parser::rules[(uint8_t)TokenType::COUNT];
 void Parser::InitRules()
 {
