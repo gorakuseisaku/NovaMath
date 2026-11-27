@@ -14,5 +14,6 @@ inline std::string OpCodeToString(OpCode op) {
 #define OPCODE(op) case(OpCode::op): return #op;
 #include "opcode.inc"
 #undef OPCODE
+	default: return "NONE";
 	}
 }

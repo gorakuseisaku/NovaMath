@@ -29,7 +29,7 @@ void VM::PrintAnswers()
 	}
 	size = couts.size();
 	for (int i = 0; i < size; ++i) {
-		std::printf("cout%i << %s\n", i, couts[i]);
+		std::printf("cout%i << %s\n", i, couts[i].c_str());
 	}
 }
 

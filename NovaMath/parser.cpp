@@ -540,6 +540,8 @@ std::string Parser::RpnToString(
 			stack.push_back({ "sqrt(" + u.text + ")", +Precedense::PREC_CALL + 1 });
 			break;
 		}
+		default:
+			break;
 		}
 	}
 	return stack.empty() ? "0" : stack.back().text;
@@ -648,7 +650,10 @@ ExprResult Parser::EmitRpnToVm(const std::vector<RpnItem>& rpn) {
 			break;
 			
 		}
+		default:
+			break;
 		}
+
 	}
 	return stack.back();
 }
@@ -1083,6 +1088,8 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			stack.push_back({ u.fBegin, i + 1, u.dfBegin, dfCode.size() });
 			break;
 		}
+		default:
+			break;
 		}
 	}
 	return dfCode;
@@ -1230,6 +1237,7 @@ ExprResult Parser::NudMinus() {
 		regAlloc.DeleteReg(right.reg);
 		return dst;
 	}
+	return right;
 }
 ExprResult Parser::NudNot() {
 	Expect(TokenType::NOT);
@@ -1244,6 +1252,7 @@ ExprResult Parser::NudNot() {
 		regAlloc.DeleteReg(right.reg);
 		return dst;
 	}
+	return right;
 }
 ExprResult Parser::LedInc(ExprResult left) {
 	Expect(TokenType::PLUS_PLUS);
