@@ -12,6 +12,6 @@ inline std::string TokenTypeToString(TokenType type) {
 #define TYPE(name) case (TokenType::name): return #name;
 #include "token_type.inc"
 #undef TYPE
-	default: return;
+	default: return "NONAME";
 	}
 }
