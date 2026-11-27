@@ -13,10 +13,14 @@ A fast and lightweight domain-specific language for mathematical evaluations, bu
   - ループ処理と条件分岐 (`for`, `if`, `else`) を完全サポート
   - 複合代入 (`+=`, `-=`, `*=`, `/=`) やインクリメント・デクリメント (`++`, `--`) に対応
   - べき乗演算子 (`^`) や、`#` によるコメントアウトをサポート
+  
 - **変数と組み込み関数 (Variables & Built-in Functions)**:
   - 柔軟な変数定義、再代入、および `@ans =` による最終出力
-  - 組み込み関数を標準サポート: 三角関数 (`sin`, `cos`, `tan`), 絶対値 (`abs`), 平方根 (`sqrt`)
+  - `@cout = `による記号微分の出力: `@cout = diff(x^2,x)`
+  - `@draw(関数名,xMin,xMax,ファイル名)`によるHTMLでのグラフの描画
+  - 組み込み関数を標準サポート: 三角関数 (`sin`, `cos`, `tan`), 絶対値 (`abs`), 平方根 (`sqrt`), 対数(`log`), 指数関数(`exp`)
   - 関数の宣言をサポート: `f(x) = x ^ 2 + x + 3`, `f(x,y) = sqrt(x ^ 2 + y ^ 2)`
+  - 導関数の導出をサポート: `diff(x^2,x)`, `f(x) = x^2   diff(f,x)`
 
 
 
