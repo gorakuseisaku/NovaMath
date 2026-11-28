@@ -37,6 +37,14 @@ Local Locals::DefineLocal(std::string_view name)
     return local;
 }
 
+Local Locals::ResolveLocalFromSlot(uint16_t slot)
+{
+    for (size_t i = locals.size(); i-- > 0;) {
+        if (locals[i].slot == slot) return locals[i];
+    }
+    return Local();
+}
+
 Local Locals::ResolveLocal(std::string_view name)
 {
     for (size_t i = locals.size(); i-- > 0;) {

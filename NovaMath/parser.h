@@ -70,6 +70,7 @@ private:
 	ExprResult NudParen();
 	ExprResult NudMinus();
 	ExprResult NudNot();
+	ExprResult LedFact(ExprResult left);
 	ExprResult LedInc(ExprResult left);
 	ExprResult LedDec(ExprResult left);
 	ExprResult LedAddEqual(ExprResult left);
@@ -93,7 +94,7 @@ private:
 	Token* Peek(int offset = 1);
 	bool Match(TokenType type);
 	std::vector<RpnItem> TokensToRPN(std::span<Token> exprTokens);
-	std::string RpnToString(const std::vector<RpnItem>& rpn,const Local& local);
+	std::string RpnToString(const std::vector<RpnItem>& rpn);
 	ExprResult EmitRpnToVm(const std::vector<RpnItem>& rpn);
 	std::vector<RpnItem> DifferentiateBytecode(
 		const std::vector<RpnItem>& fCode,
@@ -101,9 +102,10 @@ private:
 	Locals& CurrentLocals() {
 		return localsStack.back();
 	}
+	bool isCoutStatement = false;
 	Program& prog;
 	std::vector<Locals> localsStack;
-	std::unordered_map<std::string_view, std::span<Token>> functions;
+	std::unordered_map<std::string_view, std::pair<size_t,size_t>> functions;
 	Functions funcTable;
 	RegisterAllocater regAlloc;
 	Constance constance;

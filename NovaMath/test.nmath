@@ -1,2 +1,10 @@
-f(x) = x^2
-@draw(f,-10,10,test)
+p(x) = x ^ 2 * exp(x)
+@cout = diff(diff(diff(p, x), x), x)
+c = 4
+res = 0
+if (c == 4) {
+    res = 100
+} else {
+    res = 200
+}
+@ans = res   # 100 なら正常、200 なら '==' のバグ！

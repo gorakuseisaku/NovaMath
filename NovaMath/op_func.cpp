@@ -1,6 +1,7 @@
 #include "op_func.h"
 #include "builtin.h"
 #include "graph_plotter.h"
+#include "math_utils.h"
 void ADDKRFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	ctx.regs[instr.a] = vm.prog.doubleTable[instr.b] + ctx.regs[instr.c];
 	ctx.pc++; 
@@ -135,6 +136,10 @@ void JZFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 void JMFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	ctx.pc = vm.prog.uint32Table[instr.a];
 }
+void FACTRFunc(const Instr& instr, VMCtx& ctx, VM& vm) {
+	ctx.regs[instr.a] = MathUtils::FastFactDouble(static_cast<int>(ctx.regs[instr.b]));
+	ctx.pc++;
+}
 void INCFunc(const Instr& instr, VMCtx& ctx, VM& vm) {
 	double oldValue = ctx.regs[instr.b];
 	double newValue = oldValue + 1.0;
@@ -184,7 +189,7 @@ void ANSFunc(const Instr& instr,VMCtx& ctx, VM& vm) {
 	ctx.pc++; 
 }
 void COUTFunc(const Instr& instr, VMCtx& ctx, VM& vm) {
-	vm.couts.push_back(vm.prog.stringTable[ctx.regs[instr.a]]);
+	vm.couts.push_back(vm.prog.stringTable[instr.a]);
 	ctx.pc++;
 }
 void CALL_BUILTINFunc(const Instr& instr,VMCtx& ctx, VM& vm) {

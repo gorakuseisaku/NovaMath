@@ -29,6 +29,7 @@ public:
 		locals.resize(scopeStart);
 		scopeStack.pop_back();
 	}
+	Local ResolveLocalFromSlot(uint16_t slot);
 	Local ResolveLocal(std::string_view name);
 private:
 	std::vector<size_t> scopeStack = {0};

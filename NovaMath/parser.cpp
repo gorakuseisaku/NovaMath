@@ -1,10 +1,13 @@
 #include "parser.h"
 #include "error.h"
 #include "opcode.h"
+#include "math_utils.h"
 #include <iostream>
 #include <iomanip>
 #include <sstream>
 #include <cmath>
+#include <array>
+#include <algorithm>
 Parser::ParseRule Parser::rules[(uint8_t)TokenType::COUNT];
 void Parser::InitRules()
 {
@@ -16,12 +19,12 @@ void Parser::InitRules()
 	rules[(uint8_t)TokenType::IDENT] = { &Parser::NudIdent,nullptr,PREC_NONE };
 	rules[(uint8_t)TokenType::LPAREN] = { &Parser::NudParen,&Parser::LedParen,PREC_CALL };
 	rules[(uint8_t)TokenType::MINUS] = { &Parser::NudMinus,&Parser::LedMinus,PREC_SUM };
-	rules[(uint8_t)TokenType::NOT] = { &Parser::NudNot,nullptr,PREC_PRODUCT };
+	rules[(uint8_t)TokenType::NOT] = { &Parser::NudNot,&Parser::LedFact,PREC_FACT };
 	rules[(uint8_t)TokenType::DIFF] = { &Parser::NudDiff,nullptr,PREC_CALL };
 	rules[(uint8_t)TokenType::PLUS] = { nullptr,&Parser::LedPlus,PREC_SUM };
 	rules[(uint8_t)TokenType::MULTI] = { nullptr,&Parser::LedMulti,PREC_PRODUCT };
 	rules[(uint8_t)TokenType::PERCENT] = { nullptr,&Parser::LedMod,PREC_PRODUCT };
-	rules[(uint8_t)TokenType::HAT] = { nullptr,&Parser::LedHat,PREC_PRODUCT };
+	rules[(uint8_t)TokenType::HAT] = { nullptr,&Parser::LedHat,PREC_POW };
 	rules[(uint8_t)TokenType::LESS] = { nullptr,&Parser::LedLess,PREC_COMPARE };
 	rules[(uint8_t)TokenType::GREATER] = { nullptr,&Parser::LedGreater,PREC_COMPARE };
 	rules[(uint8_t)TokenType::LE] = { nullptr,&Parser::LedLE,PREC_COMPARE };
@@ -59,7 +62,7 @@ ExprResult Parser::ParseStatement() {
 	{
 		Expect(TokenType::ANS);
 		Expect(TokenType::EQUAL);
-		ExprResult right = ParseExpression((int)Precedense::PREC_ASSIGN - 1);
+		ExprResult right = ParseExpression(+Precedense::PREC_ASSIGN - 1);
 		uint16_t dst = regAlloc.Alloc();
 		if (right.type == Type::CONST) {
 			emitter.Emit4(OpCode::MOVK, dst, AddConst(right.value));
@@ -75,7 +78,7 @@ ExprResult Parser::ParseStatement() {
 	{
 		Expect(TokenType::COUT);
 		Expect(TokenType::EQUAL);
-		ExprResult right = ParseExpression((int)Precedense::PREC_ASSIGN - 1);
+		ExprResult right = ParseExpression(+Precedense::PREC_ASSIGN - 1);
 		emitter.Emit4(OpCode::COUT, right.strIdx);
 		break;
 	}
@@ -104,7 +107,7 @@ ExprResult Parser::ParseStatement() {
 		if (Peek()->type == TokenType::EQUAL) {
 			Token* name = Expect(TokenType::IDENT);
 			Expect(TokenType::EQUAL);
-			ExprResult right = ParseExpression((int)Precedense::PREC_ASSIGN - 1);
+			ExprResult right = ParseExpression(+Precedense::PREC_ASSIGN - 1);
 			Local local = CurrentLocals().ResolveLocal(name->text);
 			if (local.name == "") {
 				local = CurrentLocals().DefineLocal(name->text);
@@ -123,6 +126,7 @@ ExprResult Parser::ParseStatement() {
 			Function& func = funcTable.DefineFunction(name->text, emitter.GetCurrentIp());
 			localsStack.push_back({});
 			CurrentLocals().BeginFunction();
+			CurrentLocals().BeginScope();
 			regAlloc.FlushRegs();
 			Expect(TokenType::LPAREN);
 			if (currentToken->type != TokenType::RPAREN) {
@@ -135,9 +139,9 @@ ExprResult Parser::ParseStatement() {
 			Expect(TokenType::EQUAL);
 			uint16_t dst = regAlloc.Alloc();
 			size_t startPos = pos;
-			ExprResult right = ParseExpression((int)Precedense::PREC_ASSIGN - 1);
+			ExprResult right = ParseExpression(+Precedense::PREC_ASSIGN - 1);
 			size_t endPos = pos;
-			functions.emplace(name->text, std::span(tokens).subspan(startPos, endPos - startPos));
+			functions.emplace(name->text, std::make_pair(startPos,endPos - startPos));
 			if (right.type == Type::CONST) {
 				emitter.Emit4(OpCode::MOVK, dst, AddConst(right.value));
 			}
@@ -375,12 +379,81 @@ std::vector<RpnItem> Parser::TokensToRPN(std::span<Token> exprTokens) {
 			}
 			else {
 				Local local = CurrentLocals().ResolveLocal(tok.text);
-				if (local.name == "") Error("Undefined variable in diff");
+				if (local.name == "") {
+					double value = 0;
+					if (constance.GetConst(tok.text, value)) {
+						rpn.push_back({ RpnOp::CONST,0,value });
+						expectOperand = false;
+						break;
+					}
+					Error("Undefined variable in diff");
+				}
 				rpn.push_back({ RpnOp::REG, local.slot, 0.0 });
 				expectOperand = false;
 			}
 			break;
+		case TokenType::DIFF: {
+			i += 2; // 'diff' と '(' をスキップ
+			std::span<Token> targetSpan;
+			CurrentLocals().BeginScope();
+			std::string funcNameStr;
+			bool isFuncCall = false;
+			// 1. 第1引数が登録済み関数名の場合: diff(f, x)
+			if (i + 1 < size && exprTokens[i + 1].type == TokenType::COMMA &&
+				functions.contains(exprTokens[i].text)) {
+				const std::string_view funcName = exprTokens[i].text;
+				targetSpan = std::span(tokens).subspan(functions[funcName].first, functions[funcName].second);
+				const auto& function = funcTable.ResolveFunction(funcName);
+				isFuncCall = true;
+				++i; // 関数名を消費（次の i は ',' を指す）
+			}
+			// 2. 第1引数が式やネストした diff(...) の場合
+			else {
+				size_t startPos = i;
+				int depth = 0;
+				while (i < size) {
+					if (exprTokens[i].type == TokenType::LPAREN) depth++;
+					else if (exprTokens[i].type == TokenType::RPAREN) {
+						if (depth == 0) break;
+						depth--;
+					}
+					else if (exprTokens[i].type == TokenType::COMMA && depth == 0) {
+						break;
+					}
+					++i;
+				}
+				// ★ tokens ではなく exprTokens から切り出す！
+				targetSpan = exprTokens.subspan(startPos, i - startPos);
+			}
 
+			++i; // ',' をスキップ
+			Token* varTok = &exprTokens[i];
+			++i; // 変数名 'x' をスキップ
+			if (isFuncCall) {
+				const auto& function = funcTable.ResolveFunction(funcNameStr);
+				for (auto& arg : function.args) {
+					if (CurrentLocals().ResolveLocal(arg.name).name == "") {
+						CurrentLocals().DefineLocal(arg.name);
+					}
+				}
+			}
+			// ※外側の for ループ末尾で ++i されるなら、ここで ')' 分の ++i は不要（while ループなら ++i する）
+			Local targetVar = CurrentLocals().ResolveLocal(varTok->text);
+			if (targetVar.name == "") {
+				targetVar = CurrentLocals().DefineLocal(varTok->text);
+			}
+
+			// 1. まず第1引数を RPN に変換（中に diff があれば再帰的に解決される）
+			std::vector<RpnItem> targetRpn = TokensToRPN(targetSpan);
+			// 2. その RPN を微分して結果の RPN を得る！
+			std::vector<RpnItem> diffRpn = DifferentiateBytecode(targetRpn, targetVar.slot);
+
+			CurrentLocals().EndScope();
+
+			rpn.insert(rpn.end(), diffRpn.begin(), diffRpn.end());
+			expectOperand = false;
+			break;
+		}
 		case TokenType::LPAREN:
 			opStack[sp++] = { RpnOp::ADD, 0, false, true };
 			expectOperand = true;
@@ -392,7 +465,7 @@ std::vector<RpnItem> Parser::TokensToRPN(std::span<Token> exprTokens) {
 			}
 			if (sp == 0) Error("Mismatched paren");
 			sp--; // '(' 破棄
-			if (sp > 0 && opStack[sp - 1].prec == 100) {
+			if (sp > 0 && opStack[sp - 1].prec == +Precedense::PREC_CALL) {
 				rpn.push_back({ opStack[--sp].op, 0, 0.0 });
 			}
 			expectOperand = false;
@@ -435,8 +508,7 @@ namespace {
 }
 // RPN配列から人間が読める数式文字列を生成する（余分なカッコを自動省略）
 std::string Parser::RpnToString(
-	const std::vector<RpnItem>& rpn,
-	const Local& local) // slot番号 -> 変数名 ("x", "y"...) の配列
+	const std::vector<RpnItem>& rpn) // slot番号 -> 変数名 ("x", "y"...) の配列
 {
 	std::vector<ExprStr> stack;
 	stack.reserve(32);
@@ -458,8 +530,8 @@ std::string Parser::RpnToString(
 		}
 
 		case RpnOp::REG: {
-			
-			std::string name = (item.id == local.slot) ? local.name : ("r" + std::to_string(item.id));
+			const Local& local = CurrentLocals().ResolveLocalFromSlot(item.id);
+			std::string name = local.name;
 			stack.push_back({ name, +Precedense::PREC_CALL + 1 });
 			break;
 		}
@@ -635,7 +707,10 @@ ExprResult Parser::EmitRpnToVm(const std::vector<RpnItem>& rpn) {
 			break;
 		}
 		case RpnOp::SIN:
-		case RpnOp::COS: {
+		case RpnOp::COS:
+		case RpnOp::TAN:
+		case RpnOp::LOG:
+		case RpnOp::SQRT:{
 			ExprResult u = pop();
 			if (u.type == Type::CONST) {
 				emitter.Emit4(OpCode::PUSHK, AddConst(u.value));
@@ -645,7 +720,7 @@ ExprResult Parser::EmitRpnToVm(const std::vector<RpnItem>& rpn) {
 				if (u.type == Type::CONST) regAlloc.DeleteReg(u.reg);
 			}
 			uint16_t dst = regAlloc.Alloc();
-			emitter.Emit4(OpCode::CALL_BUILTIN, item.id, 1, dst);
+			emitter.Emit4(OpCode::CALL_BUILTIN, dst,item.id, AddConst(1.0));
 			stack.push_back(ExprResult(dst));
 			break;
 			
@@ -689,6 +764,41 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 		const std::vector<RpnItem>& b, size_t b2, size_t e2) {
 			return (e1 - b1 == e2 - b2) && std::equal(a.begin() + b1, a.begin() + e1, b.begin() + b2);
 		};
+	auto getDegree = [&](const std::vector<RpnItem>& code, size_t b, size_t e) -> double {
+		double deg = 0.0;
+		// スタックで各項の次数を正確に計算（sin/exp などの関数は次数 0 とする）
+		double stk[32];
+		int sp = 0;
+		for (size_t i = b; i < e; ++i) {
+			RpnOp op = code[i].op;
+			if (op == RpnOp::CONST) { stk[sp++] = 0.0; }
+			else if (op == RpnOp::REG) { stk[sp++] = (code[i].id == targetVarSlot) ? 1.0 : 0.0; }
+			else if (op == RpnOp::MUL) { stk[sp - 2] += stk[sp - 1]; --sp; }
+			else if (op == RpnOp::DIV) { stk[sp - 2] -= stk[sp - 1]; --sp; }
+			else if (op == RpnOp::POW) {
+				if (i > b && code[i - 1].op == RpnOp::CONST) {
+					stk[sp - 2] *= code[i - 1].val; // 指数が定数なら次数を指数倍 (x^2 -> 2)
+				}
+				else {
+					stk[sp - 2] = 0.0;              // それ以外は多項式次数 0
+				}
+				--sp; // ★ どんな POW でも必ず 2つ取って 1つ残す (--sp)！
+			}
+			else if (op == RpnOp::ADD || op == RpnOp::SUB) {
+				stk[sp - 2] = std::max(stk[sp - 1], stk[sp - 2]);
+				--sp;
+			}
+			else if (op == RpnOp::NEG) {
+				// 単項マイナスは次数そのまま（何もしない）
+			}
+			else {
+				// SIN, COS, TAN, EXP, LOG, SQRT などの単項関数は次数 0 にする
+				if (sp > 0) stk[sp - 1] = 0.0;
+			}
+		}
+		return (sp > 0) ? stk[0] : 0.0;
+		};
+
 	auto emitSmartMul = [&](std::vector<RpnItem>& code, size_t lStart) {
 		// すでに [左辺] [右辺] が code の末尾に連続して積まれている前提
 		// 簡潔にするため、左辺と右辺の境界を別管理せず、よく出る「(c * x) * x -> c * x^2」と「x * x -> x^2」を検出
@@ -699,6 +809,26 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			code.pop_back();
 			code.push_back({ RpnOp::CONST, 0, 2.0});
 			code.push_back({ RpnOp::POW, 0, 0.0});
+			return;
+		}
+		// パターン1: [c1, c2] (長さ2) -> [c1 * c2]
+		if (len == 2 && code[lStart].op == RpnOp::CONST && code[lStart + 1].op == RpnOp::CONST) {
+			code[lStart].val *= code[lStart + 1].val;
+			code.pop_back();
+			return;
+		}
+		// パターン c1 * (c2 * u) -> (c1 * c2) * u  [長さ4以上: 例 2 * (2 * x) -> 4 * x]
+		if (len >= 4 && code[lStart].op == RpnOp::CONST && code[lStart + 1].op == RpnOp::CONST &&
+			code.back().op == RpnOp::MUL) {
+			code[lStart].val *= code[lStart + 1].val;      // c1 に c2 を掛ける (2 * 2 = 4)
+			code.erase(code.begin() + lStart + 1);         // c2 を消す -> [4, u, MUL] が残る！
+			return;
+		}
+		// パターン: (c / u) * u -> c  [長さ4: 例 (1 / x) * x -> 1]
+		if (len == 4 && code[lStart].op == RpnOp::CONST && code[lStart + 2].op == RpnOp::DIV &&
+			code[lStart + 1].op == RpnOp::REG && code[lStart + 3].op == RpnOp::REG &&
+			code[lStart + 1].id == code[lStart + 3].id) {
+			code.resize(lStart + 1); // 先頭の定数 c だけ残す
 			return;
 		}
 		// パターン2: [c, u, MUL, u] (長さ4) -> [c, u, 2, POW, MUL]
@@ -720,6 +850,15 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			code[lStart + 1].id == code[lStart + 5].id) {
 			code[lStart + 2].val += 1.0;
 			code.pop_back(); // 末尾の u を消す
+			return;
+		}
+		// パターン4: [c, u, DIV, u, MUL] (長さ5) -> [c]
+		if (len == 5 && code[lStart].op == RpnOp::CONST && code[lStart + 2].op == RpnOp::DIV &&
+			code[lStart + 4].op == RpnOp::MUL &&
+			code[lStart + 1].op == RpnOp::REG && code[lStart + 3].op == RpnOp::REG &&
+			code[lStart + 1].id == code[lStart + 3].id) {
+			code.resize(lStart + 1);
+			code[lStart].val = 1.0;
 			return;
 		}
 		code.push_back({ RpnOp::MUL, 0, 0.0});
@@ -765,6 +904,16 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			code.pop_back();
 			return;
 		}
+		if (lLen == 1 && code[lStart].op == RpnOp::CONST && code[lStart].val == 0.0) {
+			code.erase(code.begin() + lStart); // 先頭の 0 だけを消せば右辺がそのまま残る！
+			return;
+		}
+
+		// 2. 右辺が 0 の場合 (左辺 + 0 -> 左辺)
+		if (rLen == 1 && code[rStart].op == RpnOp::CONST && code[rStart].val == 0.0) {
+			code.pop_back(); // 末尾の 0 だけを消せば左辺がそのまま残る！
+			return;
+		}
 		// パターン1: 全く同じ式 u + u -> 2 * u
 		if (eqSlice(code, lStart, rStart, code, rStart, code.size())) {
 			code[lStart] = { RpnOp::CONST, 0, 2.0 };
@@ -774,8 +923,17 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 		// パターン2: (c * u) + u -> (c + 1) * u
 		if (lLen >= 3 && code[lStart].op == RpnOp::CONST && code[rStart - 1].op == RpnOp::MUL &&
 			eqSlice(code, lStart + 1, rStart - 1, code, rStart, code.size())) {
+
 			code[lStart].val += 1.0;
-			code.resize(rStart);
+
+			// 係数が 0 になった場合は式全体を 0 に簡約する (-1*u + u -> 0)
+			if (std::abs(code[lStart].val) < 1e-12) {
+				code.resize(lStart + 1);
+				code[lStart].val = 0.0;
+			}
+			else {
+				code.resize(rStart);
+			}
 			return;
 		}
 		// パターン3: u + (c * u) -> (c + 1) * u
@@ -802,6 +960,16 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			code[lStart].op == RpnOp::CONST && code[rStart].op == RpnOp::CONST) {
 			code[lStart].val -= code[rStart].val;
 			code.pop_back();
+			return;
+		}
+		if (lLen == 1 && code[lStart].op == RpnOp::CONST && code[lStart].val == 0.0) {
+			code.erase(code.begin() + lStart); // 先頭の 0 だけを消せば右辺がそのまま残る！
+			return;
+		}
+
+		// 2. 右辺が 0 の場合 (左辺 + 0 -> 左辺)
+		if (rLen == 1 && code[rStart].op == RpnOp::CONST && code[rStart].val == 0.0) {
+			code.pop_back(); // 末尾の 0 だけを消せば左辺がそのまま残る！
 			return;
 		}
 		// パターン1: 全く同じ式 u - u -> 0
@@ -865,12 +1033,18 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			break;
 		}
 
-		case RpnOp::ADD:
-		case RpnOp::SUB: {
-			// 和・差の微分: d(u ± v) = du ± dv
+		case RpnOp::ADD: {
 			Span r = stack.back(); stack.pop_back();
 			Span l = stack.back(); stack.pop_back();
 			emitSmartAdd(dfCode, l.dfBegin, r.dfBegin);
+			stack.push_back({ l.fBegin, i + 1, l.dfBegin, dfCode.size() });
+			break;
+		}
+		case RpnOp::SUB: {
+			Span r = stack.back(); stack.pop_back();
+			Span l = stack.back(); stack.pop_back();
+			emitSmartSub(dfCode, l.dfBegin, r.dfBegin);
+			stack.push_back({ l.fBegin, i + 1, l.dfBegin, dfCode.size() });
 			break;
 		}
 
@@ -1054,6 +1228,59 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			stack.push_back({ u.fBegin, i + 1, u.dfBegin, dfCode.size() });
 			break;
 		}
+		case RpnOp::TAN: {
+			Span u = stack.back(); stack.pop_back();
+			if (!isConst(dfCode, u.dfBegin, u.dfEnd, 0.0)) {
+				du.assign(dfCode.begin() + u.dfBegin, dfCode.begin() + u.dfEnd);
+				dfCode.resize(u.dfBegin);
+				// ★ 余分な appendSlice は削除！
+
+				// 分子: du
+				dfCode.insert(dfCode.end(), du.begin(), du.end());
+
+				// 分母: cos(u)^2
+				uint16_t funcId;
+				appendSlice(dfCode, fCode, u.fBegin, u.fEnd);
+				dfCode.push_back({ RpnOp::COS, constance.GetBuiltin("cos", funcId), 0.0 });
+				dfCode.push_back({ RpnOp::CONST, 0, 2.0 });
+				dfCode.push_back({ RpnOp::POW, 0, 0.0 });
+
+				// 分子 / 分母
+				dfCode.push_back({ RpnOp::DIV, 0, 0.0 });
+			}
+			stack.push_back({ u.fBegin, i + 1, u.dfBegin, dfCode.size() });
+			break;
+		}
+		case RpnOp::SQRT: {
+			Span u = stack.back(); stack.pop_back();
+			if (!isConst(dfCode, u.dfBegin, u.dfEnd, 0.0)) {
+				du.assign(dfCode.begin() + u.dfBegin, dfCode.begin() + u.dfEnd);
+				dfCode.resize(u.dfBegin);
+				// ★ 余分な appendSlice は削除！
+
+				// 1. 分子: -1 * du (du == 1 なら -1 だけ)
+				if (isConst(du, 0, du.size(), 1.0)) {
+					dfCode.push_back({ RpnOp::CONST, 0, -1.0 });
+				}
+				else {
+					dfCode.push_back({ RpnOp::CONST, 0, -1.0 });
+					dfCode.insert(dfCode.end(), du.begin(), du.end());
+					dfCode.push_back({ RpnOp::MUL, 0, 0.0 });
+				}
+
+				// 2. 分母: 2 * sqrt(u) (du の有無にかかわらず必ず 2.0 を積む！)
+				dfCode.push_back({ RpnOp::CONST, 0, 2.0 });
+				appendSlice(dfCode, fCode, u.fBegin, u.fEnd);
+				dfCode.push_back({ RpnOp::SQRT, 0, 0.0 });
+				dfCode.push_back({ RpnOp::MUL, 0, 0.0 });
+
+				// 3. 分子 / 分母
+				dfCode.push_back({ RpnOp::DIV, 0, 0.0 });
+			}
+			stack.push_back({ u.fBegin, i + 1, u.dfBegin, dfCode.size() });
+			break;
+		}
+
 		case RpnOp::EXP: {
 			Span u = stack.back(); stack.pop_back();
 			if (!isConst(dfCode, u.dfBegin, u.dfEnd, 0.0)) {
@@ -1092,19 +1319,125 @@ std::vector<RpnItem> Parser::DifferentiateBytecode(
 			break;
 		}
 	}
-	return dfCode;
+
+	// 各命令の「部分式の開始位置」を1パスで記録
+	// 1. 各命令の部分式開始位置を記録
+	std::vector<size_t> start(dfCode.size()), stk;
+	for (size_t i = 0; i < dfCode.size(); ++i) {
+		RpnOp op = dfCode[i].op;
+		if (op == RpnOp::CONST || op == RpnOp::REG) {
+			start[i] = i; stk.push_back(i);
+		}
+		else if (op == RpnOp::ADD || op == RpnOp::SUB || op == RpnOp::MUL || op == RpnOp::DIV || op == RpnOp::POW) {
+			stk.pop_back();
+			start[i] = start[stk.back()];
+			stk.back() = i;
+		}
+		else {
+			start[i] = start[stk.back()];
+			stk.back() = i;
+		}
+	}
+
+	// 2. ADD チェーンを項ごとに分解
+// 2. ADD チェーンを左右両方とも完全にバラして項ごとに分解
+	struct Slice { double deg; size_t b, e; };
+	std::vector<Slice> terms;
+
+	// 処理待ちの区間スタック（再帰ゼロ）
+	std::vector<std::pair<size_t, size_t>> ranges = { {0, dfCode.size()} };
+	while (!ranges.empty()) {
+		auto [b, e] = ranges.back();
+		ranges.pop_back();
+		if (e - b >= 3 && dfCode[e - 1].op == RpnOp::ADD) {
+			size_t mid = start[e - 2]; // 右辺の開始位置
+			// 左辺と右辺の両方をさらに分解リストへ積む（右辺を先に積むと左から順に処理される）
+			ranges.push_back({ mid, e - 1 });
+			ranges.push_back({ b, mid });
+		}
+		else {
+			terms.push_back({ getDegree(dfCode, b, e), b, e });
+		}
+	}
+
+
+	// 3. 降順にソート（x^2 -> x -> 定数/exp(x)）
+	std::stable_sort(terms.begin(), terms.end(), [](const Slice& a, const Slice& b) {
+		return a.deg > b.deg;
+		});
+
+	struct MergedTerm { double coeff; size_t uBegin, uEnd; bool isConstOnly; };
+	std::vector<MergedTerm> merged;
+
+	for (const auto& t : terms) {
+		double c = 1.0;
+		size_t uB = t.b, uE = t.e;
+		bool constOnly = false;
+
+		if (t.e - t.b == 1 && dfCode[t.b].op == RpnOp::CONST) {
+			c = dfCode[t.b].val;
+			constOnly = true;
+		}
+		else if (t.e - t.b >= 3 && dfCode[t.b].op == RpnOp::CONST && dfCode[t.e - 1].op == RpnOp::MUL) {
+			c = dfCode[t.b].val;
+			uB = t.b + 1;
+			uE = t.e - 1;
+		}
+
+		// 直前の項と同じベース式なら係数を足すだけ！
+		if (!merged.empty() && merged.back().isConstOnly == constOnly &&
+			(constOnly || eqSlice(dfCode, merged.back().uBegin, merged.back().uEnd, dfCode, uB, uE))) {
+			merged.back().coeff += c;
+		}
+		else {
+			merged.push_back({ c, uB, uE, constOnly });
+		}
+	}
+
+	// 4. 合算済みの項を順に RPN に書き出す（1項目から順に ADD でつなぐだけ）
+	std::vector<RpnItem> optCode;
+	optCode.reserve(dfCode.size());
+	bool first = true;
+
+	for (const auto& m : merged) {
+		if (std::abs(m.coeff) < 1e-12) continue;
+
+		if (m.isConstOnly) {
+			optCode.push_back({ RpnOp::CONST, 0, m.coeff });
+		}
+		else if (m.coeff == 1.0) {
+			optCode.insert(optCode.end(), dfCode.begin() + m.uBegin, dfCode.begin() + m.uEnd);
+		}
+		else {
+			optCode.push_back({ RpnOp::CONST, 0, m.coeff });
+			optCode.insert(optCode.end(), dfCode.begin() + m.uBegin, dfCode.begin() + m.uEnd);
+			optCode.push_back({ RpnOp::MUL, 0, 0.0 });
+		}
+
+		if (!first) optCode.push_back({ RpnOp::ADD, 0, 0.0 });
+		first = false;
+	}
+	return optCode.empty() ? std::vector<RpnItem>{{ RpnOp::CONST, 0, 0.0 }} : optCode;
+
 }
 
 ExprResult Parser::NudDiff() {
 	Expect(TokenType::DIFF);
 	Expect(TokenType::LPAREN);
 
+	// ★ 1. まず最初に新しいスコープを開始する（関数の引数定義が外に漏れないようにする！）
+	CurrentLocals().BeginScope();
+
 	std::span<Token> targetSpan;
+	std::string funcNameStr;
+	bool isFuncCall = false;
 
 	// パターンA: diff(f, x) のように定義済み関数名が渡された場合
 	if (Peek()->type == TokenType::COMMA && functions.contains(currentToken->text)) {
 		Token* funcName = Expect(TokenType::IDENT);
-		targetSpan = functions[funcName->text]; // すでに保存済みの span をそのまま使う！
+		funcNameStr = funcName->text;
+		targetSpan = std::span(tokens).subspan(functions[funcNameStr].first, functions[funcNameStr].second);
+		isFuncCall = true;
 	}
 	// パターンB: diff(x^2 + sin(x), x) のように直接数式が書かれた場合
 	else {
@@ -1127,9 +1460,21 @@ ExprResult Parser::NudDiff() {
 	Expect(TokenType::COMMA);
 	Token* varTok = Expect(TokenType::IDENT);
 	Expect(TokenType::RPAREN);
+
+	// ★ 2. 関数の引数を登録する「前」に、すでに外側のスコープで変数が定義されているか判定！
+
+	// ★ 3. パターンAだった場合、ここで関数の引数 (x, y) をローカル変数として登録する
+	if (isFuncCall) {
+		const auto& function = funcTable.ResolveFunction(funcNameStr);
+		for (auto& arg : function.args) {
+			if (CurrentLocals().ResolveLocal(arg.name).name == "") {
+				CurrentLocals().DefineLocal(arg.name);
+			}
+		}
+	}
 	bool isReturnString = false;
-	CurrentLocals().BeginScope();
 	Local targetVar = CurrentLocals().ResolveLocal(varTok->text);
+	// ★ 4. 微分対象変数 (varTok) のスロットを確定させる（未定義ならここで登録）
 	if (targetVar.name == "") {
 		targetVar = CurrentLocals().DefineLocal(varTok->text);
 		isReturnString = true;
@@ -1141,8 +1486,8 @@ ExprResult Parser::NudDiff() {
 	// 2. RPN 上で超高速記号微分＆簡約化
 	std::vector<RpnItem> diffRpn = DifferentiateBytecode(rpn, targetVar.slot);
 	if (isReturnString) {
-		uint16_t strIdx = AddString(RpnToString(diffRpn,targetVar));
-		ExprResult result{ExprResult::strTag, strIdx};
+		uint16_t strIdx = AddString(RpnToString(diffRpn));
+		ExprResult result{ ExprResult::strTag, strIdx };
 		CurrentLocals().EndScope();
 		return result;
 	}
@@ -1150,6 +1495,7 @@ ExprResult Parser::NudDiff() {
 		CurrentLocals().EndScope();
 		return EmitRpnToVm(diffRpn);
 	}
+
 }
 uint16_t Parser::AddConst(double value) {
 	size_t idx = prog.doubleTable.size();
@@ -1226,7 +1572,7 @@ ExprResult Parser::NudParen() {
 }
 ExprResult Parser::NudMinus() {
 	Expect(TokenType::MINUS);
-	ExprResult right = ParseExpression((int)Precedense::PREC_UNARY);
+	ExprResult right = ParseExpression(+Precedense::PREC_UNARY);
 	if (right.type == Type::CONST) {
 		right.value = -right.value;
 		return right;
@@ -1241,7 +1587,7 @@ ExprResult Parser::NudMinus() {
 }
 ExprResult Parser::NudNot() {
 	Expect(TokenType::NOT);
-	ExprResult right = ParseExpression((int)Precedense::PREC_UNARY);
+	ExprResult right = ParseExpression(+Precedense::PREC_UNARY);
 	if (right.type == Type::CONST) {
 		right.value = (std::abs(right.value) < 1e-14) ? 1.0 : 0.0;
 		return right;
@@ -1250,25 +1596,39 @@ ExprResult Parser::NudNot() {
 		uint16_t dst = regAlloc.Alloc();
 		emitter.Emit4(OpCode::NEG, dst, right.reg);
 		regAlloc.DeleteReg(right.reg);
-		return dst;
+		return ExprResult(dst);
 	}
 	return right;
+}
+ExprResult Parser::LedFact(ExprResult left) {
+	Expect(TokenType::NOT);
+	if (left.type == Type::CONST) {
+		left.value = MathUtils::FastFactDouble(static_cast<int>(left.value));
+		return left;
+	}
+	else if (left.type == Type::REG) {
+		uint16_t dst = regAlloc.Alloc();
+		emitter.Emit4(OpCode::FACTR, dst, left.reg);
+		regAlloc.DeleteReg(left.reg);
+		return ExprResult(dst);
+	}
+	return left;
 }
 ExprResult Parser::LedInc(ExprResult left) {
 	Expect(TokenType::PLUS_PLUS);
 	uint16_t dst = regAlloc.Alloc();
-	emitter.Emit4(OpCode::INC, dst, left.reg, 1);
+	emitter.Emit4(OpCode::INC, dst, left.reg);
 	return ExprResult(dst);
 }
 ExprResult Parser::LedDec(ExprResult left) {
 	Expect(TokenType::MINUS_MINUS);
 	uint16_t dst = regAlloc.Alloc();
-	emitter.Emit4(OpCode::DEC, dst, left.reg, 1);
+	emitter.Emit4(OpCode::DEC, dst, left.reg);
 	return ExprResult(dst);
 }
 ExprResult Parser::LedAddEqual(ExprResult left) {
 	Expect(TokenType::PLUS_EQUAL);
-	ExprResult right = ParseExpression((int)Precedense::PREC_SUM);
+	ExprResult right = ParseExpression(+Precedense::PREC_SUM);
 	if (right.type == Type::CONST) {
 		emitter.Emit4(OpCode::ADDEQK, left.reg, AddConst(right.value));
 	}
@@ -1279,7 +1639,7 @@ ExprResult Parser::LedAddEqual(ExprResult left) {
 }
 ExprResult Parser::LedSubEqual(ExprResult left) {
 	Expect(TokenType::MINUS_EQUAL);
-	ExprResult right = ParseExpression((int)Precedense::PREC_SUM);
+	ExprResult right = ParseExpression(+Precedense::PREC_SUM);
 	if (right.type == Type::CONST) {
 		emitter.Emit4(OpCode::SUBEQK, left.reg, AddConst(right.value));
 	}
@@ -1290,7 +1650,7 @@ ExprResult Parser::LedSubEqual(ExprResult left) {
 }
 ExprResult Parser::LedMulEqual(ExprResult left) {
 	Expect(TokenType::STAR_EQUAL);
-	ExprResult right = ParseExpression((int)Precedense::PREC_PRODUCT);
+	ExprResult right = ParseExpression(+Precedense::PREC_PRODUCT);
 	if (right.type == Type::CONST) {
 		emitter.Emit4(OpCode::MULEQK, left.reg, AddConst(right.value));
 	}
@@ -1301,7 +1661,7 @@ ExprResult Parser::LedMulEqual(ExprResult left) {
 }
 ExprResult Parser::LedDivEqual(ExprResult left) {
 	Expect(TokenType::SLASH_EQUAL);
-	ExprResult right = ParseExpression((int)Precedense::PREC_PRODUCT);
+	ExprResult right = ParseExpression(+Precedense::PREC_PRODUCT);
 	if (right.type == Type::CONST) {
 		emitter.Emit4(OpCode::DIVEQK, left.reg, AddConst(right.value));
 	}
@@ -1312,7 +1672,7 @@ ExprResult Parser::LedDivEqual(ExprResult left) {
 }
 ExprResult Parser::LedHat(ExprResult left) {
 	Expect(TokenType::HAT);
-	ExprResult right = ParseExpression((int)Precedense::PREC_PRODUCT);
+	ExprResult right = ParseExpression(+Precedense::PREC_POW - 1);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = std::pow(left.value, right.value);
 		return left;
@@ -1345,7 +1705,7 @@ ExprResult Parser::LedHat(ExprResult left) {
 }
 ExprResult Parser::LedMod(ExprResult left) {
 	Expect(TokenType::PERCENT);
-	ExprResult right = ParseExpression((int)Precedense::PREC_PRODUCT);
+	ExprResult right = ParseExpression(+Precedense::PREC_PRODUCT + 1);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = std::fmod(left.value,right.value);
 		return left;
@@ -1366,7 +1726,7 @@ ExprResult Parser::LedMod(ExprResult left) {
 }
 ExprResult Parser::LedPlus(ExprResult left) {
 	Expect(TokenType::PLUS);
-	ExprResult right = ParseExpression((int)Precedense::PREC_SUM);
+	ExprResult right = ParseExpression(+Precedense::PREC_SUM + 1);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value += right.value;
 		return left;
@@ -1387,7 +1747,7 @@ ExprResult Parser::LedPlus(ExprResult left) {
 }
 ExprResult Parser::LedLess(ExprResult left) {
 	Expect(TokenType::LESS);
-	ExprResult right = ParseExpression((int)Precedense::PREC_COMPARE);
+	ExprResult right = ParseExpression(+Precedense::PREC_COMPARE);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = static_cast<double>(left.value < right.value);
 		return left;
@@ -1408,7 +1768,7 @@ ExprResult Parser::LedLess(ExprResult left) {
 }
 ExprResult Parser::LedGreater(ExprResult left) {
 	Expect(TokenType::GREATER);
-	ExprResult right = ParseExpression((int)Precedense::PREC_COMPARE);
+	ExprResult right = ParseExpression(+Precedense::PREC_COMPARE);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = static_cast<double>(left.value > right.value);
 		return left;
@@ -1429,7 +1789,7 @@ ExprResult Parser::LedGreater(ExprResult left) {
 }
 ExprResult Parser::LedLE(ExprResult left) {
 	Expect(TokenType::LE);
-	ExprResult right = ParseExpression((int)Precedense::PREC_COMPARE);
+	ExprResult right = ParseExpression(+Precedense::PREC_COMPARE);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = static_cast<double>(left.value <= right.value);
 		return left;
@@ -1453,7 +1813,7 @@ ExprResult Parser::LedLE(ExprResult left) {
 }
 ExprResult Parser::LedGE(ExprResult left) {
 	Expect(TokenType::GE);
-	ExprResult right = ParseExpression((int)Precedense::PREC_COMPARE);
+	ExprResult right = ParseExpression(+Precedense::PREC_COMPARE);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = static_cast<double>(left.value >= right.value);
 		return left;
@@ -1477,7 +1837,7 @@ ExprResult Parser::LedGE(ExprResult left) {
 }
 ExprResult Parser::LedEE(ExprResult left) {
 	Expect(TokenType::EE);
-	ExprResult right = ParseExpression((int)Precedense::PREC_EQUALITY);
+	ExprResult right = ParseExpression(+Precedense::PREC_EQUALITY);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = static_cast<double>(left.value - right.value <= 1e-14);
 		return left;
@@ -1498,7 +1858,7 @@ ExprResult Parser::LedEE(ExprResult left) {
 }
 ExprResult Parser::LedNE(ExprResult left) {
 	Expect(TokenType::NE);
-	ExprResult right = ParseExpression((int)Precedense::PREC_EQUALITY);
+	ExprResult right = ParseExpression(+Precedense::PREC_EQUALITY);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value = static_cast<double>(!(left.value - right.value <= 1e-14));
 		return left;
@@ -1522,7 +1882,7 @@ ExprResult Parser::LedNE(ExprResult left) {
 }
 ExprResult Parser::LedMinus(ExprResult left) {
 	Expect(TokenType::MINUS);
-	ExprResult right = ParseExpression((int)Precedense::PREC_SUM);
+	ExprResult right = ParseExpression(+Precedense::PREC_SUM + 1);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value -= right.value;
 		return left;
@@ -1532,7 +1892,7 @@ ExprResult Parser::LedMinus(ExprResult left) {
 		emitter.Emit4(OpCode::SUBKR, dst, AddConst(left.value), right.reg);
 	}
 	if (left.type == Type::REG && right.type == Type::CONST) {
-		emitter.Emit4(OpCode::SUBRK,dst, AddConst(right.value), left.reg);
+		emitter.Emit4(OpCode::SUBRK,dst, left.reg,AddConst(right.value));
 	}
 	if (left.type == Type::REG && right.type == Type::REG) {
 		emitter.Emit4(OpCode::SUBRR, dst, left.reg, right.reg);
@@ -1543,7 +1903,7 @@ ExprResult Parser::LedMinus(ExprResult left) {
 }
 ExprResult Parser::LedMulti(ExprResult left) {
 	Expect(TokenType::MULTI);
-	ExprResult right = ParseExpression((int)Precedense::PREC_PRODUCT);
+	ExprResult right = ParseExpression(+Precedense::PREC_PRODUCT + 1);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value *= right.value;
 		return left;
@@ -1564,7 +1924,7 @@ ExprResult Parser::LedMulti(ExprResult left) {
 }
 ExprResult Parser::LedDiv(ExprResult left) {
 	Expect(TokenType::DIV);
-	ExprResult right = ParseExpression((int)Precedense::PREC_PRODUCT);
+	ExprResult right = ParseExpression(+Precedense::PREC_PRODUCT + 1);
 	if (left.type == Type::CONST && right.type == Type::CONST) {
 		left.value /= right.value;
 		return left;
@@ -1609,7 +1969,7 @@ ExprResult Parser::LedParen(ExprResult left) {
 ExprResult Parser::LedAssign(ExprResult left) {
 	Token* name = Peek(-1);
 	Expect(TokenType::EQUAL);
-	ExprResult right = ParseExpression((int)Precedense::PREC_ASSIGN - 1);
+	ExprResult right = ParseExpression(+Precedense::PREC_ASSIGN - 1);
 	Local local = CurrentLocals().ResolveLocal(name->text);
 	if (local.name == "") {
 		local = CurrentLocals().DefineLocal(name->text);

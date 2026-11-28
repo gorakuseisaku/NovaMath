@@ -22,6 +22,7 @@ void sqrtFunc(VM& vm, std::vector<double>& args) {
 }
 void absFunc(VM& vm, std::vector<double>& args) {
 	double value = std::abs(args[0]);
+	RoundDouble(value);
 	args[0] = value;
 }
 void logFunc(VM& vm, std::vector<double>& args) {
@@ -31,6 +32,12 @@ void logFunc(VM& vm, std::vector<double>& args) {
 }
 void expFunc(VM& vm, std::vector<double>& args) {
 	double value = std::exp(args[0]);
+	RoundDouble(value);
+	args[0] = value;
+}
+void floorFunc(VM& vm, std::vector<double>& args) {
+	double value = std::floor(args[0]);
+	RoundDouble(value);
 	args[0] = value;
 }
 void RoundDouble(double& value)
