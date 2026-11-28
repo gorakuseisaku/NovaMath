@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cmath>
 namespace MathUtils {
 	inline constexpr auto CreateDoubleFactTable() {
 		std::array<double, 171> table{};

@@ -9,6 +9,7 @@ public:
 		this->regs = other.regs;
 		this->pc = other.pc;
 		this->isFinished = other.isFinished;
+		return *this;
 	}
 	void Init() {
 		for (int i = 0; i < MAX_TEMP_REG_NUM + MAX_VAR_REG_NUM; ++i) {
@@ -16,6 +17,7 @@ public:
 		}
 		pc = 0;
 		isFinished = false;
+		return;
 	}
 	std::vector<double> regs;
 	uint32_t pc = 0;
